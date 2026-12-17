@@ -5,6 +5,35 @@ const { sendToMembers } = require('../socket');
 
 const router = express.Router();
 
+router.get('/', auth, async (req, res) => {
+  const result = await pool.query(
+    `SELECT
+       c.id,
+       c.type,
+       COALESCE(c.name, (
+         SELECT u.name FROM conversation_members m2
+         JOIN users u ON u.id = m2.user_id
+         WHERE m2.conversation_id = c.id AND m2.user_id != $1
+         LIMIT 1
+       )) AS chat_name,
+       (SELECT content FROM messages
+        WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message,
+       (SELECT created_at FROM messages
+        WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message_time,
+       (SELECT COUNT(*) FROM messages
+        WHERE conversation_id = c.id
+          AND id > m.last_read_message_id
+          AND sender_id != $1)::int AS unread_count
+     FROM conversations c
+     JOIN conversation_members m ON m.conversation_id = c.id
+     WHERE m.user_id = $1
+     ORDER BY last_message_time DESC NULLS LAST`,
+    [req.user.id]
+  );
+
+  res.json(result.rows);
+});
+
 router.post('/direct', auth, async (req, res) => {
   const myId = req.user.id;
   const otherUserId = req.body.userId;
@@ -185,7 +214,12 @@ router.get('/:id/messages', auth, async (req, res) => {
 
   if (before) {
     result = await pool.query(
-      `SELECT m.*, u.name AS sender_name FROM messages m
+      `SELECT m.*, u.name AS sender_name,
+         (SELECT COUNT(*) FROM conversation_members cm
+          WHERE cm.conversation_id = m.conversation_id
+            AND cm.user_id != m.sender_id
+            AND cm.last_read_message_id >= m.id)::int AS read_count
+       FROM messages m
        JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = $1 AND m.id < $2
        ORDER BY m.id DESC
@@ -194,7 +228,12 @@ router.get('/:id/messages', auth, async (req, res) => {
     );
   } else {
     result = await pool.query(
-      `SELECT m.*, u.name AS sender_name FROM messages m
+      `SELECT m.*, u.name AS sender_name,
+         (SELECT COUNT(*) FROM conversation_members cm
+          WHERE cm.conversation_id = m.conversation_id
+            AND cm.user_id != m.sender_id
+            AND cm.last_read_message_id >= m.id)::int AS read_count
+       FROM messages m
        JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = $1
        ORDER BY m.id DESC
@@ -205,6 +244,33 @@ router.get('/:id/messages', auth, async (req, res) => {
 
   const messages = result.rows.reverse();
   res.json(messages);
+});
+
+router.post('/:id/read', auth, async (req, res) => {
+  const conversationId = req.params.id;
+
+  if (!(await isMember(conversationId, req.user.id))) {
+    return res.status(403).json({ message: 'You are not a member of this chat' });
+  }
+
+  const last = await pool.query(
+    'SELECT MAX(id) AS last_id FROM messages WHERE conversation_id = $1',
+    [conversationId]
+  );
+  const lastId = last.rows[0].last_id || 0;
+
+  await pool.query(
+    'UPDATE conversation_members SET last_read_message_id = $1 WHERE conversation_id = $2 AND user_id = $3',
+    [lastId, conversationId, req.user.id]
+  );
+
+  await sendToMembers(req.app.get('io'), conversationId, 'messages_read', {
+    conversationId: Number(conversationId),
+    userId: req.user.id,
+    lastReadMessageId: lastId,
+  });
+
+  res.json({ lastReadMessageId: lastId });
 });
 
 module.exports = router;
