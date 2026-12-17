@@ -139,4 +139,67 @@ router.delete('/:id/members/:userId', auth, async (req, res) => {
   res.json({ message: 'Member removed' });
 });
 
+async function isMember(conversationId, userId) {
+  const result = await pool.query(
+    'SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2',
+    [conversationId, userId]
+  );
+  return result.rows.length > 0;
+}
+
+router.post('/:id/messages', auth, async (req, res) => {
+  const conversationId = req.params.id;
+  const content = req.body.content;
+
+  if (!content || content.trim() === '') {
+    return res.status(400).json({ message: 'Message cannot be empty' });
+  }
+
+  if (!(await isMember(conversationId, req.user.id))) {
+    return res.status(403).json({ message: 'You are not a member of this chat' });
+  }
+
+  const result = await pool.query(
+    'INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) RETURNING *',
+    [conversationId, req.user.id, content.trim()]
+  );
+
+  res.json(result.rows[0]);
+});
+
+router.get('/:id/messages', auth, async (req, res) => {
+  const conversationId = req.params.id;
+  const before = req.query.before;
+  const limit = Math.min(Number(req.query.limit) || 30, 100);
+
+  if (!(await isMember(conversationId, req.user.id))) {
+    return res.status(403).json({ message: 'You are not a member of this chat' });
+  }
+
+  let result;
+
+  if (before) {
+    result = await pool.query(
+      `SELECT m.*, u.name AS sender_name FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.conversation_id = $1 AND m.id < $2
+       ORDER BY m.id DESC
+       LIMIT $3`,
+      [conversationId, before, limit]
+    );
+  } else {
+    result = await pool.query(
+      `SELECT m.*, u.name AS sender_name FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.conversation_id = $1
+       ORDER BY m.id DESC
+       LIMIT $2`,
+      [conversationId, limit]
+    );
+  }
+
+  const messages = result.rows.reverse();
+  res.json(messages);
+});
+
 module.exports = router;
