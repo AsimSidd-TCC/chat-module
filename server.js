@@ -1,6 +1,8 @@
 require('dotenv').config();
 const express = require('express');
+const http = require('http');
 const pool = require('./db');
+const { setupSocket } = require('./socket');
 
 const app = express();
 app.use(express.json());
@@ -18,7 +20,11 @@ app.get('/db-test', async (req, res) => {
   res.json(result.rows[0]);
 });
 
+const server = http.createServer(app);
+const io = setupSocket(server);
+app.set('io', io);
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log('Server running on port ' + PORT);
 });

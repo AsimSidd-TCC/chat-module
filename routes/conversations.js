@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db');
 const auth = require('../middleware/auth');
+const { sendToMembers } = require('../socket');
 
 const router = express.Router();
 
@@ -163,8 +164,12 @@ router.post('/:id/messages', auth, async (req, res) => {
     'INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) RETURNING *',
     [conversationId, req.user.id, content.trim()]
   );
+  const message = result.rows[0];
+  message.sender_name = req.user.name;
 
-  res.json(result.rows[0]);
+  await sendToMembers(req.app.get('io'), conversationId, 'new_message', message);
+
+  res.json(message);
 });
 
 router.get('/:id/messages', auth, async (req, res) => {
