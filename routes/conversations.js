@@ -47,4 +47,96 @@ router.post('/direct', auth, async (req, res) => {
   res.json(conversation);
 });
 
+router.post('/group', auth, async (req, res) => {
+  const myId = req.user.id;
+  const { name, memberIds } = req.body;
+
+  if (!name) {
+    return res.status(400).json({ message: 'Group name is required' });
+  }
+
+  if (!Array.isArray(memberIds) || memberIds.length === 0) {
+    return res.status(400).json({ message: 'memberIds must be a list of user ids' });
+  }
+
+  const newGroup = await pool.query(
+    "INSERT INTO conversations (type, name, created_by) VALUES ('group', $1, $2) RETURNING *",
+    [name, myId]
+  );
+  const group = newGroup.rows[0];
+
+  await pool.query(
+    "INSERT INTO conversation_members (conversation_id, user_id, role) VALUES ($1, $2, 'admin')",
+    [group.id, myId]
+  );
+
+  for (const userId of memberIds) {
+    await pool.query(
+      'INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [group.id, userId]
+    );
+  }
+
+  res.json(group);
+});
+
+async function isGroupAdmin(conversationId, userId) {
+  const result = await pool.query(
+    `SELECT m.role FROM conversation_members m
+     JOIN conversations c ON c.id = m.conversation_id
+     WHERE m.conversation_id = $1 AND m.user_id = $2 AND c.type = 'group'`,
+    [conversationId, userId]
+  );
+  return result.rows.length > 0 && result.rows[0].role === 'admin';
+}
+
+router.post('/:id/members', auth, async (req, res) => {
+  const groupId = req.params.id;
+  const userId = req.body.userId;
+
+  if (!(await isGroupAdmin(groupId, req.user.id))) {
+    return res.status(403).json({ message: 'Only the group admin can add members' });
+  }
+
+  const userResult = await pool.query('SELECT id FROM users WHERE id = $1', [userId]);
+  if (userResult.rows.length === 0) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+
+  const result = await pool.query(
+    'INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [groupId, userId]
+  );
+
+  if (result.rowCount === 0) {
+    return res.status(400).json({ message: 'User is already in the group' });
+  }
+
+  res.json({ message: 'Member added' });
+});
+
+router.delete('/:id/members/:userId', auth, async (req, res) => {
+  const groupId = req.params.id;
+  const userId = req.params.userId;
+
+  if (!(await isGroupAdmin(groupId, req.user.id))) {
+    return res.status(403).json({ message: 'Only the group admin can remove members' });
+  }
+
+  if (userId == req.user.id) {
+    return res.status(400).json({ message: 'Admin cannot remove themselves' });
+  }
+
+  const result = await pool.query(
+    'DELETE FROM conversation_members WHERE conversation_id = $1 AND user_id = $2',
+    [groupId, userId]
+  );
+
+  if (result.rowCount === 0) {
+    return res.status(404).json({ message: 'User is not in this group' });
+  }
+
+  res.json({ message: 'Member removed' });
+});
+
 module.exports = router;
