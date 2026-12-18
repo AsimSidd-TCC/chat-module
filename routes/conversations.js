@@ -195,6 +195,7 @@ router.post('/:id/messages', auth, async (req, res) => {
   );
   const message = result.rows[0];
   message.sender_name = req.user.name;
+  message.read_count = 0;
 
   await sendToMembers(req.app.get('io'), conversationId, 'new_message', message);
 

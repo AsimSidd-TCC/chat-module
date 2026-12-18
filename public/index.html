@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Chat Test Page</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .box { border: 1px solid #ccc; padding: 10px; margin-bottom: 10px; }
+    #main { display: flex; gap: 10px; }
+    #left { width: 300px; }
+    #right { flex: 1; }
+    #messages { height: 350px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; }
+    .message { margin: 6px 0; }
+    .mine { text-align: right; }
+    .small { color: gray; font-size: 12px; }
+    .item { cursor: pointer; padding: 4px; }
+    .item:hover { background: #eee; }
+  </style>
+</head>
+<body>
+  <h2>Chat Test Page</h2>
+
+  <div id="loginBox" class="box">
+    <h3>Login / Register</h3>
+    <p><input id="name" placeholder="Name (only for register)"></p>
+    <p><input id="email" placeholder="Email"></p>
+    <p><input id="password" type="password" placeholder="Password"></p>
+    <button onclick="login()">Login</button>
+    <button onclick="register()">Register</button>
+  </div>
+
+  <div id="chatPage" style="display: none">
+    <p>Logged in as <b id="myName"></b> <button onclick="logout()">Logout</button></p>
+
+    <div id="main">
+      <div id="left">
+        <div class="box">
+          <h4>My Chats</h4>
+          <div id="chatList"></div>
+        </div>
+
+        <div class="box">
+          <h4>Users (click to chat)</h4>
+          <div id="userList"></div>
+        </div>
+
+        <div class="box">
+          <h4>New Group</h4>
+          <input id="groupName" placeholder="Group name">
+          <div id="groupUsers"></div>
+          <button onclick="createGroup()">Create Group</button>
+        </div>
+      </div>
+
+      <div id="right">
+        <div class="box">
+          <h4 id="chatTitle">Select a chat</h4>
+          <button id="olderButton" onclick="loadOlder()" style="display: none">Load older messages</button>
+          <div id="messages"></div>
+          <p id="typingText" class="small"></p>
+          <input id="messageInput" placeholder="Type a message" style="width: 70%">
+          <button onclick="sendMessage()">Send</button>
+        </div>
+
+        <div id="groupBox" class="box" style="display: none">
+          <h4>Group members (admin only)</h4>
+          <select id="memberSelect"></select>
+          <button onclick="addMember()">Add</button>
+          <button onclick="removeMember()">Remove</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    let token = sessionStorage.getItem('token');
+    let me = JSON.parse(sessionStorage.getItem('me'));
+    let socket = null;
+    let chats = [];
+    let currentChat = null;
+    let messages = [];
+    let isTyping = false;
+    let typingTimer = null;
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    async function api(method, url, body) {
+      const res = await fetch(url, {
+        method: method,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + token,
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+
+      if (res.status === 401) {
+        logout();
+        return null;
+      }
+      if (!res.ok) {
+        alert(data.message);
+        return null;
+      }
+      return data;
+    }
+
+    async function sendAuth(url) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: document.getElementById('name').value,
+          email: document.getElementById('email').value,
+          password: document.getElementById('password').value,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        return alert(data.message);
+      }
+
+      token = data.token;
+      me = data.user;
+      sessionStorage.setItem('token', token);
+      sessionStorage.setItem('me', JSON.stringify(me));
+      start();
+    }
+
+    function login() {
+      sendAuth('/api/auth/login');
+    }
+
+    function register() {
+      sendAuth('/api/auth/register');
+    }
+
+    function logout() {
+      sessionStorage.clear();
+      location.reload();
+    }
+
+    function start() {
+      document.getElementById('loginBox').style.display = 'none';
+      document.getElementById('chatPage').style.display = 'block';
+      document.getElementById('myName').textContent = me.name;
+
+      connectSocket();
+      loadUsers();
+      loadChats();
+    }
+
+    async function loadUsers() {
+      const users = await api('GET', '/api/users');
+      if (!users) return;
+
+      let userHtml = '';
+      let checkboxHtml = '';
+      let optionHtml = '';
+
+      for (const user of users) {
+        let status = 'offline';
+        if (user.is_online) {
+          status = 'online';
+        } else if (user.last_seen) {
+          status = 'last seen ' + new Date(user.last_seen).toLocaleString();
+        }
+
+        userHtml += `<div class="item" onclick="startChat(${user.id})">
+          ${escapeHtml(user.name)} <span class="small">(${status})</span></div>`;
+
+        checkboxHtml += `<label><input type="checkbox" value="${user.id}"> ${escapeHtml(user.name)}</label><br>`;
+
+        optionHtml += `<option value="${user.id}">${escapeHtml(user.name)}</option>`;
+      }
+
+      document.getElementById('userList').innerHTML = userHtml;
+      document.getElementById('groupUsers').innerHTML = checkboxHtml;
+      document.getElementById('memberSelect').innerHTML = optionHtml;
+    }
+
+    async function loadChats() {
+      const data = await api('GET', '/api/conversations');
+      if (!data) return;
+      chats = data;
+
+      let html = '';
+      for (const chat of chats) {
+        const type = chat.type === 'group' ? ' (group)' : '';
+        const lastMessage = chat.last_message ? escapeHtml(chat.last_message) : 'No messages yet';
+        const unread = chat.unread_count > 0 ? ` <b>[${chat.unread_count} unread]</b>` : '';
+
+        html += `<div class="item" onclick="openChat(${chat.id})">
+          ${escapeHtml(chat.chat_name)}${type}${unread}<br>
+          <span class="small">${lastMessage}</span></div>`;
+      }
+
+      document.getElementById('chatList').innerHTML = html || 'No chats yet';
+    }
+
+    async function startChat(userId) {
+      const chat = await api('POST', '/api/conversations/direct', { userId: userId });
+      if (!chat) return;
+
+      await loadChats();
+      openChat(chat.id);
+    }
+
+    async function createGroup() {
+      const name = document.getElementById('groupName').value;
+      const checked = document.querySelectorAll('#groupUsers input:checked');
+      const memberIds = [];
+      for (const box of checked) {
+        memberIds.push(Number(box.value));
+      }
+
+      const group = await api('POST', '/api/conversations/group', { name: name, memberIds: memberIds });
+      if (!group) return;
+
+      document.getElementById('groupName').value = '';
+      await loadChats();
+      openChat(group.id);
+    }
+
+    async function addMember() {
+      const userId = document.getElementById('memberSelect').value;
+      const result = await api('POST', '/api/conversations/' + currentChat.id + '/members', { userId: userId });
+      if (result) alert(result.message);
+    }
+
+    async function removeMember() {
+      const userId = document.getElementById('memberSelect').value;
+      const result = await api('DELETE', '/api/conversations/' + currentChat.id + '/members/' + userId);
+      if (result) alert(result.message);
+    }
+
+    async function openChat(chatId) {
+      currentChat = chats.find((chat) => chat.id === chatId);
+      document.getElementById('chatTitle').textContent = currentChat.chat_name;
+      document.getElementById('typingText').textContent = '';
+      document.getElementById('groupBox').style.display = currentChat.type === 'group' ? 'block' : 'none';
+
+      await loadMessages();
+      markAsRead();
+    }
+
+    async function loadMessages() {
+      const data = await api('GET', '/api/conversations/' + currentChat.id + '/messages');
+      if (!data) return;
+
+      messages = data;
+      document.getElementById('olderButton').style.display = data.length === 30 ? 'inline' : 'none';
+      showMessages();
+      scrollToBottom();
+    }
+
+    async function loadOlder() {
+      const oldestId = messages[0].id;
+      const data = await api('GET', '/api/conversations/' + currentChat.id + '/messages?before=' + oldestId);
+      if (!data) return;
+
+      messages = data.concat(messages);
+      document.getElementById('olderButton').style.display = data.length === 30 ? 'inline' : 'none';
+      showMessages();
+    }
+
+    function showMessages() {
+      let html = '';
+
+      for (const message of messages) {
+        const isMine = message.sender_id === me.id;
+        const time = new Date(message.created_at).toLocaleTimeString();
+
+        let status = '';
+        if (isMine) {
+          if (currentChat.type === 'direct') {
+            status = message.read_count > 0 ? ' - Seen' : ' - Sent';
+          } else {
+            status = ' - Seen by ' + message.read_count;
+          }
+        }
+
+        html += `<div class="message ${isMine ? 'mine' : ''}">
+          <b>${escapeHtml(message.sender_name)}:</b> ${escapeHtml(message.content)}<br>
+          <span class="small">${time}${status}</span></div>`;
+      }
+
+      document.getElementById('messages').innerHTML = html;
+    }
+
+    function scrollToBottom() {
+      const box = document.getElementById('messages');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function sendMessage() {
+      const input = document.getElementById('messageInput');
+      if (!currentChat || input.value.trim() === '') return;
+
+      socket.emit('send_message', { conversationId: currentChat.id, content: input.value });
+      input.value = '';
+      stopTyping();
+    }
+
+    async function markAsRead() {
+      await api('POST', '/api/conversations/' + currentChat.id + '/read');
+      loadChats();
+    }
+
+    function stopTyping() {
+      if (!isTyping) return;
+      isTyping = false;
+      socket.emit('stop_typing', { conversationId: currentChat.id });
+    }
+
+    document.getElementById('messageInput').addEventListener('input', () => {
+      if (!currentChat) return;
+
+      if (!isTyping) {
+        isTyping = true;
+        socket.emit('typing', { conversationId: currentChat.id });
+      }
+
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(stopTyping, 1500);
+    });
+
+    document.getElementById('messageInput').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') sendMessage();
+    });
+
+    function connectSocket() {
+      socket = io({ auth: { token: token } });
+
+      socket.on('connect_error', (err) => {
+        alert('Socket error: ' + err.message);
+      });
+
+      socket.on('new_message', (message) => {
+        if (currentChat && message.conversation_id === currentChat.id) {
+          messages.push(message);
+          showMessages();
+          scrollToBottom();
+
+          if (message.sender_id !== me.id) {
+            markAsRead();
+          }
+        }
+        loadChats();
+      });
+
+      socket.on('messages_read', (data) => {
+        if (currentChat && data.conversationId === currentChat.id && data.userId !== me.id) {
+          loadMessages();
+        }
+      });
+
+      socket.on('typing', (data) => {
+        if (!currentChat || data.conversationId !== currentChat.id || data.userId === me.id) return;
+
+        document.getElementById('typingText').textContent = data.isTyping ? data.name + ' is typing...' : '';
+      });
+
+      socket.on('user_online', () => loadUsers());
+      socket.on('user_offline', () => loadUsers());
+
+      socket.on('error_message', (message) => alert(message));
+    }
+
+    if (token && me) {
+      start();
+    }
+  </script>
+</body>
+</html>

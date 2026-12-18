@@ -11,9 +11,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/conversations', require('./routes/conversations'));
 
-app.get('/', (req, res) => {
-  res.send('Chat server is running');
-});
+app.use(express.static('public'));
 
 app.get('/db-test', async (req, res) => {
   const result = await pool.query('SELECT NOW()');

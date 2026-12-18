@@ -69,6 +69,7 @@ function setupSocket(server) {
         );
         const message = result.rows[0];
         message.sender_name = socket.user.name;
+        message.read_count = 0;
 
         await sendToMembers(io, conversationId, 'new_message', message);
       } catch (err) {
